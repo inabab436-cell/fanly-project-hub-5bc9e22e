@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { fanlyAuth } from "./fanly-auth.middleware";
 import * as chat from "./fanly-chat.server";
-import { chatIdInput, matchInput, sendInput } from "./fanly-rows";
+import { chatIdInput, deleteInput, editInput, matchInput, sendInput } from "./fanly-rows";
 
 // Every function acts as context.userId, the fan verified by fanlyAuth.
 
@@ -18,6 +18,31 @@ export const sendMessageFn = createServerFn({ method: "POST" })
   .middleware([fanlyAuth])
   .inputValidator((d) => sendInput.parse(d))
   .handler(async ({ data, context }) => chat.sendMessage(context.userId, data.chatId, data.body));
+
+export const editMessageFn = createServerFn({ method: "POST" })
+  .middleware([fanlyAuth])
+  .inputValidator((d) => editInput.parse(d))
+  .handler(async ({ data, context }) => chat.editMessage(context.userId, data.messageId, data.body));
+
+export const deleteMessageFn = createServerFn({ method: "POST" })
+  .middleware([fanlyAuth])
+  .inputValidator((d) => deleteInput.parse(d))
+  .handler(async ({ data, context }) =>
+    chat.deleteMessage(context.userId, data.messageId, data.everyone),
+  );
+
+export const markReadFn = createServerFn({ method: "POST" })
+  .middleware([fanlyAuth])
+  .inputValidator((d) => chatIdInput.parse(d))
+  .handler(async ({ data, context }) => chat.markRead(context.userId, data.chatId));
+
+export const typingFn = createServerFn({ method: "POST" })
+  .middleware([fanlyAuth])
+  .inputValidator((d) => chatIdInput.parse(d))
+  .handler(async ({ data, context }) => {
+    await chat.typing(context.userId, data.chatId);
+    return { ok: true };
+  });
 
 export const findMatchFn = createServerFn({ method: "POST" })
   .middleware([fanlyAuth])

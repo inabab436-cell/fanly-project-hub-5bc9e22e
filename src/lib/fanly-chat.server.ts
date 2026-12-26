@@ -28,6 +28,31 @@ export async function sendMessage(userId: string, chatId: string, body: string):
   return messageRowSchema.parse(row);
 }
 
+export async function editMessage(userId: string, messageId: string, body: string): Promise<MessageRow> {
+  const row = await call("fanly_edit_message", { p_uid: userId, p_message_id: messageId, p_body: body });
+  return messageRowSchema.parse(row);
+}
+
+export async function deleteMessage(userId: string, messageId: string, everyone: boolean): Promise<MessageRow> {
+  const row = await call("fanly_delete_message", {
+    p_uid: userId,
+    p_message_id: messageId,
+    p_everyone: everyone,
+  });
+  return messageRowSchema.parse(row);
+}
+
+/** The fan has the chat open. Returns when, or null if it could not be recorded. */
+export async function markRead(userId: string, chatId: string): Promise<string | null> {
+  const at = await call("fanly_mark_read", { p_uid: userId, p_chat_id: chatId });
+  return typeof at === "string" ? at : null;
+}
+
+/** "Typing…": told live to the other fan, never stored. Never fails a fan's request. */
+export async function typing(userId: string, chatId: string): Promise<void> {
+  await getSupabaseAdmin().rpc("fanly_typing", { p_uid: userId, p_chat_id: chatId });
+}
+
 export async function findMatch(userId: string, artistIds: string[]): Promise<string | null> {
   const chatId = await call("fanly_find_match", { p_uid: userId, p_artist_ids: artistIds });
   return typeof chatId === "string" ? chatId : null;

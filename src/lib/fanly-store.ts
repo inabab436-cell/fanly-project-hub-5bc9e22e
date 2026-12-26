@@ -10,16 +10,35 @@ import {
   blockPeerFn,
   cancelMatchFn,
   chatMessagesFn,
+  deleteMessageFn,
+  editMessageFn,
   findMatchFn,
+  markReadFn,
   myChatsFn,
   pingFn,
   reportPeerFn,
   sendMessageFn,
+  typingFn,
 } from "./fanly-chat.functions";
-import { messageRowSchema, type ChatRow, type MessageRow } from "./fanly-rows";
+import {
+  messageRowSchema,
+  readEventSchema,
+  typingEventSchema,
+  type ChatRow,
+  type MessageRow,
+} from "./fanly-rows";
 import { forgetSession, getSupabase, keepSession } from "./supabase-browser";
 
-export type Message = { id: string; from: "me" | "them"; text: string; at: number };
+export type Message = {
+  id: string;
+  from: "me" | "them";
+  text: string;
+  at: number;
+  /** The sender changed the words after sending. */
+  edited: boolean;
+  /** The sender removed it for both fans: no words left. */
+  deleted: boolean;
+};
 
 export type Chat = {
   id: string;
@@ -30,7 +49,11 @@ export type Chat = {
   blocked: boolean;
   reported: boolean;
   /** Latest message, for the inbox. */
-  last: { text: string; mine: boolean; at: number } | null;
+  last: { text: string; mine: boolean; at: number; deleted: boolean } | null;
+  /** When the other fan last had this chat open: my messages up to then are read. */
+  peerReadAt: number | null;
+  /** The other fan is writing right now. */
+  typing: boolean;
   /** Full history once the chat has been opened. */
   messages: Message[];
   loaded: boolean;
@@ -202,6 +225,8 @@ function toMessage(row: MessageRow): Message {
     from: row.sender_id === state.userId ? "me" : "them",
     text: row.body,
     at: Date.parse(row.created_at),
+    edited: Boolean(row.edited_at),
+    deleted: Boolean(row.deleted_at),
   };
 }
 
@@ -229,8 +254,15 @@ export async function loadChats(): Promise<void> {
         reported: row.reported,
         last:
           row.last_body !== null && row.last_at !== null
-            ? { text: row.last_body, mine: row.last_mine === true, at: Date.parse(row.last_at) }
+            ? {
+                text: row.last_body,
+                mine: row.last_mine === true,
+                at: Date.parse(row.last_at),
+                deleted: row.last_deleted === true,
+              }
             : null,
+        peerReadAt: Math.max(old?.peerReadAt ?? 0, row.peer_read_at ? Date.parse(row.peer_read_at) : 0) || null,
+        typing: old?.typing ?? false,
         messages: old?.messages ?? [],
         loaded: old?.loaded ?? false,
       };
@@ -256,7 +288,11 @@ function addMessage(row: MessageRow) {
     return {
       ...c,
       messages: known || !c.loaded ? c.messages : [...c.messages, message].toSorted((a, b) => a.at - b.at),
-      last: isLatest ? { text: message.text, mine: message.from === "me", at: message.at } : c.last,
+      last: isLatest
+        ? { text: message.text, mine: message.from === "me", at: message.at, deleted: message.deleted }
+        : c.last,
+      // Their message arrived, so they stopped writing.
+      typing: message.from === "them" ? false : c.typing,
     };
   });
   // Newest conversation first.
@@ -280,6 +316,18 @@ async function startInbox() {
     .on("broadcast", { event: "message" }, (message) => {
       const row = messageRowSchema.safeParse(message["payload"]);
       if (row.success) addMessage(row.data);
+    })
+    .on("broadcast", { event: "update" }, (message) => {
+      const row = messageRowSchema.safeParse(message["payload"]);
+      if (row.success) changeMessage(row.data);
+    })
+    .on("broadcast", { event: "read" }, (message) => {
+      const read = readEventSchema.safeParse(message["payload"]);
+      if (read.success) peerRead(read.data.chat_id, Date.parse(read.data.read_at));
+    })
+    .on("broadcast", { event: "typing" }, (message) => {
+      const typing = typingEventSchema.safeParse(message["payload"]);
+      if (typing.success) peerTyping(typing.data.chat_id);
     })
     .subscribe();
 }
@@ -316,6 +364,109 @@ export async function sendMessage(chatId: string, text: string): Promise<void> {
     throw new Error("send_failed");
   }
   addMessage(row);
+}
+
+// ------------------------------------------------------------ edit / delete / read / typing
+
+/** The inbox line follows the newest message the fan can still see. */
+function lastOf(messages: Message[], fallback: Chat["last"]): Chat["last"] {
+  const newest = messages.at(-1);
+  if (!newest) return fallback;
+  return { text: newest.text, mine: newest.from === "me", at: newest.at, deleted: newest.deleted };
+}
+
+/** A message was edited or deleted for everyone: swap it in place. */
+function changeMessage(row: MessageRow) {
+  const message = toMessage(row);
+  updateChat(row.chat_id, (c) => {
+    const messages = c.messages.map((m) => (m.id === message.id ? message : m));
+    const wasLast = c.last !== null && c.last.at === message.at;
+    return {
+      ...c,
+      messages,
+      last: wasLast
+        ? { text: message.text, mine: message.from === "me", at: message.at, deleted: message.deleted }
+        : c.last,
+    };
+  });
+}
+
+export async function editMessage(messageId: string, text: string): Promise<void> {
+  const body = text.trim();
+  if (!body) return;
+  let row: MessageRow;
+  try {
+    row = await editMessageFn({ data: { messageId, body } });
+  } catch {
+    throw new Error("edit_failed");
+  }
+  changeMessage(row);
+}
+
+/** everyone: remove the words for both fans. Otherwise it only leaves this fan's screen. */
+export async function deleteMessage(chatId: string, messageId: string, everyone: boolean): Promise<void> {
+  let row: MessageRow;
+  try {
+    row = await deleteMessageFn({ data: { messageId, everyone } });
+  } catch {
+    throw new Error("delete_failed");
+  }
+  if (everyone) {
+    changeMessage(row);
+    return;
+  }
+  updateChat(chatId, (c) => {
+    const messages = c.messages.filter((m) => m.id !== messageId);
+    return { ...c, messages, last: c.loaded ? lastOf(messages, null) : c.last };
+  });
+}
+
+function peerRead(chatId: string, at: number) {
+  if (!Number.isFinite(at)) return;
+  updateChat(chatId, (c) => ({ ...c, peerReadAt: Math.max(c.peerReadAt ?? 0, at) }));
+}
+
+/** The newest message of theirs we already reported as read, per chat. */
+const readUpTo = new Map<string, number>();
+
+/** Tell the other fan their messages were seen. Call while the chat is open and in front. */
+export function markRead(chatId: string) {
+  const chat = state.chats.find((c) => c.id === chatId);
+  const newest = chat?.messages.findLast((m) => m.from === "them");
+  if (!newest || (readUpTo.get(chatId) ?? 0) >= newest.at) return;
+  const before = readUpTo.get(chatId);
+  readUpTo.set(chatId, newest.at);
+  markReadFn({ data: { chatId } }).catch(() => {
+    // Not recorded: try again with the next message or the next visit.
+    if (before === undefined) readUpTo.delete(chatId);
+    else readUpTo.set(chatId, before);
+  });
+}
+
+/** How long "typing…" stays after the last notice, and how often we send our own. */
+const TYPING_SHOWN_MS = 4000;
+const TYPING_SEND_EVERY_MS = 2500;
+const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let typingSent = { chatId: "", at: 0 };
+
+function peerTyping(chatId: string) {
+  clearTimeout(typingTimers.get(chatId));
+  updateChat(chatId, (c) => (c.typing ? c : { ...c, typing: true }));
+  typingTimers.set(
+    chatId,
+    setTimeout(() => {
+      typingTimers.delete(chatId);
+      updateChat(chatId, (c) => ({ ...c, typing: false }));
+    }, TYPING_SHOWN_MS),
+  );
+}
+
+/** Call on every keystroke: the other fan is told at most once every few seconds. */
+export function notifyTyping(chatId: string) {
+  const now = Date.now();
+  if (typingSent.chatId === chatId && now - typingSent.at < TYPING_SEND_EVERY_MS) return;
+  typingSent = { chatId, at: now };
+  typingFn({ data: { chatId } }).catch(() => undefined);
 }
 
 export async function reportChat(id: string): Promise<void> {

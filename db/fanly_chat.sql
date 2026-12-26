@@ -34,6 +34,22 @@ create table if not exists public.messages (
   created_at timestamptz not null default now()
 );
 create index if not exists messages_chat_created_idx on public.messages (chat_id, created_at);
+-- Edited and "deleted for everyone" messages keep their row: the fans see the
+-- change, the owner's panel still sees the original words.
+alter table public.messages add column if not exists edited_at timestamptz;
+alter table public.messages add column if not exists deleted_at timestamptz;
+
+-- When each fan last opened the chat: the other fan's ticks turn double.
+alter table public.chat_members add column if not exists read_at timestamptz;
+
+-- "Delete for me": the message disappears for that one fan only.
+create table if not exists public.message_hides (
+  message_id uuid not null references public.messages (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (message_id, user_id)
+);
+create index if not exists message_hides_user_idx on public.message_hides (user_id);
 
 create table if not exists public.blocks (
   blocker_id uuid not null references auth.users (id) on delete cascade,
@@ -70,11 +86,12 @@ alter table public.messages enable row level security;
 alter table public.blocks enable row level security;
 alter table public.reports enable row level security;
 alter table public.match_queue enable row level security;
+alter table public.message_hides enable row level security;
 
 -- Nobody signed in from a browser reads or writes the tables. There are no
 -- policies, so row level security denies everything to them as well.
 revoke all on public.chats, public.chat_members, public.messages,
-  public.blocks, public.reports, public.match_queue
+  public.blocks, public.reports, public.match_queue, public.message_hides
   from public, anon, authenticated;
 
 -- Remove the earlier browser-callable version of this file, if it was ever run.
@@ -87,6 +104,11 @@ drop function if exists public.send_message(uuid, text);
 drop function if exists public.my_chats();
 drop function if exists public.block_peer(uuid);
 drop function if exists public.report_peer(uuid);
+
+-- These two now return more columns (edited, deleted, read), so the old shape
+-- is removed first; they are created again below, inside this same run.
+drop function if exists public.fanly_chat_messages(uuid, uuid);
+drop function if exists public.fanly_my_chats(uuid);
 
 -- ---------------------------------------------------------------- helpers
 
@@ -255,20 +277,55 @@ begin
 end;
 $$;
 
+-- What a member may see of a message: a message deleted for everyone has no words.
+create or replace function public.fanly_message_view(p_row public.messages)
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'id', p_row.id,
+    'chat_id', p_row.chat_id,
+    'sender_id', p_row.sender_id,
+    'body', case when p_row.deleted_at is null then p_row.body else '' end,
+    'created_at', p_row.created_at,
+    'edited_at', p_row.edited_at,
+    'deleted_at', p_row.deleted_at
+  );
+$$;
+
 -- The history of one chat, oldest first (latest 500); only for its members.
+-- Messages the fan deleted for themselves are left out.
 create or replace function public.fanly_chat_messages(p_uid uuid, p_chat_id uuid)
-returns setof public.messages
+returns table (
+  id uuid,
+  chat_id uuid,
+  sender_id uuid,
+  body text,
+  created_at timestamptz,
+  edited_at timestamptz,
+  deleted_at timestamptz
+)
 language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
+#variable_conflict use_column
 begin
   perform public.fanly_peer(p_uid, p_chat_id);
   return query
-    select x.* from (
+    select x.id, x.chat_id, x.sender_id,
+      case when x.deleted_at is null then x.body else '' end,
+      x.created_at, x.edited_at, x.deleted_at
+    from (
       select m.* from public.messages m
       where m.chat_id = p_chat_id
+        and not exists (
+          select 1 from public.message_hides h
+          where h.message_id = m.id and h.user_id = p_uid
+        )
       order by m.created_at desc
       limit 500
     ) x
@@ -287,7 +344,9 @@ returns table (
   last_mine boolean,
   last_at timestamptz,
   blocked boolean,
-  reported boolean
+  reported boolean,
+  last_deleted boolean,
+  peer_read_at timestamptz
 )
 language sql
 stable
@@ -299,7 +358,7 @@ as $$
     c.artist_id,
     c.created_at,
     peer.alias_no,
-    lm.body,
+    case when lm.deleted_at is null then lm.body else '' end,
     lm.sender_id = me.user_id,
     lm.created_at,
     exists (
@@ -309,19 +368,174 @@ as $$
     exists (
       select 1 from public.reports r
       where r.chat_id = c.id and r.reporter_id = me.user_id
-    )
+    ),
+    lm.deleted_at is not null,
+    peer.read_at
   from public.chat_members me
   join public.chats c on c.id = me.chat_id
   join public.chat_members peer on peer.chat_id = c.id and peer.user_id <> me.user_id
   left join lateral (
-    select m.body, m.sender_id, m.created_at
+    select m.body, m.sender_id, m.created_at, m.deleted_at
     from public.messages m
     where m.chat_id = c.id
+      and not exists (
+        select 1 from public.message_hides h
+        where h.message_id = m.id and h.user_id = me.user_id
+      )
     order by m.created_at desc
     limit 1
   ) lm on true
   where me.user_id = p_uid
   order by coalesce(lm.created_at, c.created_at) desc;
+$$;
+
+-- ---------------------------------------------------------------- edit / delete
+
+-- Only the sender may change their own words, and never after deleting them.
+-- Both fans get the change live.
+create or replace function public.fanly_edit_message(p_uid uuid, p_message_id uuid, p_body text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row public.messages;
+  v_peer uuid;
+  v_body text := btrim(coalesce(p_body, ''));
+begin
+  select * into v_row from public.messages m where m.id = p_message_id for update;
+  if not found then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  v_peer := public.fanly_peer(p_uid, v_row.chat_id);
+  if v_row.sender_id <> p_uid then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if v_row.deleted_at is not null then
+    raise exception 'deleted' using errcode = '22023';
+  end if;
+  if char_length(v_body) not between 1 and 2000 then
+    raise exception 'invalid_body' using errcode = '22023';
+  end if;
+  if exists (
+    select 1 from public.blocks b
+    where (b.blocker_id = p_uid and b.blocked_id = v_peer)
+       or (b.blocker_id = v_peer and b.blocked_id = p_uid)
+  ) then
+    raise exception 'blocked' using errcode = '42501';
+  end if;
+
+  update public.messages m set body = v_body, edited_at = now()
+  where m.id = p_message_id
+  returning * into v_row;
+
+  begin
+    perform realtime.send(public.fanly_message_view(v_row), 'update', 'fanly:' || v_peer::text, true);
+    perform realtime.send(public.fanly_message_view(v_row), 'update', 'fanly:' || p_uid::text, true);
+  exception when others then
+    null;
+  end;
+  return public.fanly_message_view(v_row);
+end;
+$$;
+
+-- p_everyone false: hide the message for this fan only (any member may).
+-- p_everyone true: the sender removes it for both fans.
+create or replace function public.fanly_delete_message(p_uid uuid, p_message_id uuid, p_everyone boolean)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row public.messages;
+  v_peer uuid;
+begin
+  select * into v_row from public.messages m where m.id = p_message_id for update;
+  if not found then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  v_peer := public.fanly_peer(p_uid, v_row.chat_id);
+
+  if p_everyone is not true then
+    insert into public.message_hides (message_id, user_id)
+    values (p_message_id, p_uid)
+    on conflict do nothing;
+    return public.fanly_message_view(v_row);
+  end if;
+
+  if v_row.sender_id <> p_uid then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  update public.messages m set deleted_at = coalesce(m.deleted_at, now())
+  where m.id = p_message_id
+  returning * into v_row;
+
+  begin
+    perform realtime.send(public.fanly_message_view(v_row), 'update', 'fanly:' || v_peer::text, true);
+    perform realtime.send(public.fanly_message_view(v_row), 'update', 'fanly:' || p_uid::text, true);
+  exception when others then
+    null;
+  end;
+  return public.fanly_message_view(v_row);
+end;
+$$;
+
+-- ---------------------------------------------------------------- read / typing
+
+-- The fan has the chat open: remember when, and tell the other fan live.
+create or replace function public.fanly_mark_read(p_uid uuid, p_chat_id uuid)
+returns timestamptz
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_peer uuid := public.fanly_peer(p_uid, p_chat_id);
+  v_at timestamptz;
+begin
+  update public.chat_members m set read_at = now()
+  where m.chat_id = p_chat_id and m.user_id = p_uid
+  returning m.read_at into v_at;
+
+  begin
+    perform realtime.send(
+      jsonb_build_object('chat_id', p_chat_id, 'read_at', v_at),
+      'read', 'fanly:' || v_peer::text, true
+    );
+  exception when others then
+    null;
+  end;
+  return v_at;
+end;
+$$;
+
+-- "Typing…": nothing is stored, the other fan is only told live.
+create or replace function public.fanly_typing(p_uid uuid, p_chat_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_peer uuid := public.fanly_peer(p_uid, p_chat_id);
+begin
+  if exists (
+    select 1 from public.blocks b
+    where (b.blocker_id = p_uid and b.blocked_id = v_peer)
+       or (b.blocker_id = v_peer and b.blocked_id = p_uid)
+  ) then
+    return;
+  end if;
+  begin
+    perform realtime.send(
+      jsonb_build_object('chat_id', p_chat_id), 'typing', 'fanly:' || v_peer::text, true
+    );
+  exception when others then
+    null;
+  end;
+end;
 $$;
 
 -- ---------------------------------------------------------------- block / report
@@ -362,14 +576,21 @@ revoke all on function
   public.fanly_peer(uuid, uuid), public.fanly_find_match(uuid, text[]),
   public.fanly_cancel_match(uuid), public.fanly_send_message(uuid, uuid, text),
   public.fanly_chat_messages(uuid, uuid), public.fanly_my_chats(uuid),
-  public.fanly_block_peer(uuid, uuid), public.fanly_report_peer(uuid, uuid)
+  public.fanly_block_peer(uuid, uuid), public.fanly_report_peer(uuid, uuid),
+  public.fanly_message_view(public.messages),
+  public.fanly_edit_message(uuid, uuid, text),
+  public.fanly_delete_message(uuid, uuid, boolean),
+  public.fanly_mark_read(uuid, uuid), public.fanly_typing(uuid, uuid)
   from public, anon, authenticated;
 grant usage on schema public to service_role;
 grant execute on function
   public.fanly_find_match(uuid, text[]),
   public.fanly_cancel_match(uuid), public.fanly_send_message(uuid, uuid, text),
   public.fanly_chat_messages(uuid, uuid), public.fanly_my_chats(uuid),
-  public.fanly_block_peer(uuid, uuid), public.fanly_report_peer(uuid, uuid)
+  public.fanly_block_peer(uuid, uuid), public.fanly_report_peer(uuid, uuid),
+  public.fanly_edit_message(uuid, uuid, text),
+  public.fanly_delete_message(uuid, uuid, boolean),
+  public.fanly_mark_read(uuid, uuid), public.fanly_typing(uuid, uuid)
   to service_role;
 
 -- ---------------------------------------------------------------- realtime

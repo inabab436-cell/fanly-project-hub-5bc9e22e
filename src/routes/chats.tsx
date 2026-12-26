@@ -90,7 +90,13 @@ function Chats() {
                       {timeFormat.format(last?.at ?? chat.createdAt)}
                     </span>
                     <span className="col-span-2 block truncate text-sm text-muted-foreground">
-                      {last ? (last.mine ? t.youPrefix(last.text) : last.text) : t.noMessages}
+                      {last
+                        ? last.deleted
+                          ? t.deletedMessage
+                          : last.mine
+                            ? t.youPrefix(last.text)
+                            : last.text
+                        : t.noMessages}
                     </span>
                   </Link>
                 </li>

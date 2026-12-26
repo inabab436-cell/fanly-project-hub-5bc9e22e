@@ -261,6 +261,43 @@
   }
 }
 
+/* A light passing down over the artist's card. */
+@keyframes scan {
+  0% {
+    transform: translateY(-100%);
+  }
+  60%,
+  100% {
+    transform: translateY(360%);
+  }
+}
+
+@utility animate-scan {
+  animation: scan 3.6s ease-in-out infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+/* The colour behind the search screen, moving slowly. */
+@keyframes drift {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(18px, -14px) scale(1.08);
+  }
+}
+
+@utility animate-drift {
+  animation: drift 14s ease-in-out infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
 @utility radar-sweep {
   background-image: conic-gradient(
     from 0deg,

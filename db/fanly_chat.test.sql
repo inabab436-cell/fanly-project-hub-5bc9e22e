@@ -48,6 +48,44 @@ reset role;
 select pg_temp.check((select count(*) from realtime.sent where topic in ('fanly:' || :a, 'fanly:' || :b) and private) = 2, 'message pushed to both private inboxes');
 set local role service_role;
 
+-- Read ticks: single until the other fan opens the chat, then double.
+select pg_temp.check((select peer_read_at from public.fanly_my_chats(:a)) is null, 'unread until the other fan opens the chat');
+select pg_temp.check(public.fanly_mark_read(:b, (select v from t where k='chat')::uuid) is not null, 'the reader marks the chat read');
+select pg_temp.check((select peer_read_at >= last_at from public.fanly_my_chats(:a)), 'the sender sees the message was read');
+select pg_temp.expect_fail($q$select public.fanly_mark_read('00000000-0000-0000-0000-00000000000c', (select v from t where k='chat')::uuid)$q$, 'forbidden');
+
+-- Typing is told to the other fan only, and never by a stranger.
+select public.fanly_typing(:a, (select v from t where k='chat')::uuid);
+select pg_temp.expect_fail($q$select public.fanly_typing('00000000-0000-0000-0000-00000000000c', (select v from t where k='chat')::uuid)$q$, 'forbidden');
+
+-- Edit: only the sender, and the other fan sees it marked as edited.
+insert into t select 'msg', (select id::text from public.fanly_chat_messages(:a, (select v from t where k='chat')::uuid));
+select pg_temp.check((public.fanly_edit_message(:a, (select v from t where k='msg')::uuid, '  hello  '))->>'body' = 'hello', 'the sender edits their own message');
+select pg_temp.check((select body = 'hello' and edited_at is not null from public.fanly_chat_messages(:b, (select v from t where k='chat')::uuid)), 'the other fan sees the edit, marked edited');
+select pg_temp.expect_fail($q$select public.fanly_edit_message('00000000-0000-0000-0000-00000000000b', (select v from t where k='msg')::uuid, 'x')$q$, 'forbidden');
+select pg_temp.expect_fail($q$select public.fanly_edit_message('00000000-0000-0000-0000-00000000000c', (select v from t where k='msg')::uuid, 'x')$q$, 'forbidden');
+select pg_temp.expect_fail($q$select public.fanly_edit_message('00000000-0000-0000-0000-00000000000a', (select v from t where k='msg')::uuid, '   ')$q$, 'invalid_body');
+
+-- Delete for me: gone for that fan only.
+select public.fanly_delete_message(:b, (select v from t where k='msg')::uuid, false);
+select pg_temp.check((select count(*) from public.fanly_chat_messages(:b, (select v from t where k='chat')::uuid)) = 0, 'deleted for me: gone for me');
+select pg_temp.check((select last_body is null from public.fanly_my_chats(:b)), 'deleted for me: gone from my inbox line');
+select pg_temp.check((select count(*) from public.fanly_chat_messages(:a, (select v from t where k='chat')::uuid)) = 1, 'deleted for me: the other fan still has it');
+select pg_temp.expect_fail($q$select public.fanly_delete_message('00000000-0000-0000-0000-00000000000c', (select v from t where k='msg')::uuid, false)$q$, 'forbidden');
+
+-- Delete for everyone: only the sender; the words are gone for both, kept for the owner.
+select pg_temp.expect_fail($q$select public.fanly_delete_message('00000000-0000-0000-0000-00000000000b', (select v from t where k='msg')::uuid, true)$q$, 'forbidden');
+select pg_temp.check((public.fanly_delete_message(:a, (select v from t where k='msg')::uuid, true))->>'body' = '', 'the sender deletes for everyone');
+select pg_temp.check((select body = '' and deleted_at is not null from public.fanly_chat_messages(:a, (select v from t where k='chat')::uuid)), 'deleted for everyone: no words left for fans');
+select pg_temp.check((select last_deleted and last_body = '' from public.fanly_my_chats(:a)), 'deleted for everyone: inbox line says deleted');
+select pg_temp.expect_fail($q$select public.fanly_edit_message('00000000-0000-0000-0000-00000000000a', (select v from t where k='msg')::uuid, 'x')$q$, 'deleted');
+reset role;
+select pg_temp.check((select body from public.messages where id = (select v from t where k='msg')::uuid) = 'hello', 'the owner still has the original words');
+select pg_temp.check((select count(*) from realtime.sent where event = 'typing' and topic = 'fanly:' || :b) = 1, 'typing pushed to the other fan only');
+select pg_temp.check((select count(*) from realtime.sent where event = 'read' and topic = 'fanly:' || :a) = 1, 'read pushed to the sender');
+select pg_temp.check((select count(*) from realtime.sent where event = 'update') = 4, 'edit and delete pushed to both fans');
+set local role service_role;
+
 -- C is a stranger: sees nothing, cannot read, write, block or report.
 select pg_temp.check((select count(*) from public.fanly_my_chats(:c)) = 0, 'stranger has no chats');
 select pg_temp.expect_fail($q$select * from public.fanly_chat_messages('00000000-0000-0000-0000-00000000000c', (select v from t where k='chat')::uuid)$q$, 'forbidden');
@@ -78,6 +116,11 @@ select pg_temp.expect_fail($q$select public.fanly_send_message('00000000-0000-00
 select pg_temp.expect_fail($q$select public.fanly_find_match('00000000-0000-0000-0000-00000000000a', array['nancy'])$q$, '%permission denied%');
 select pg_temp.expect_fail($q$select * from public.messages$q$, '%permission denied%');
 select pg_temp.expect_fail($q$select * from public.chat_members$q$, '%permission denied%');
+select pg_temp.expect_fail($q$select * from public.message_hides$q$, '%permission denied%');
+select pg_temp.expect_fail($q$select public.fanly_edit_message('00000000-0000-0000-0000-00000000000a', (select v from t where k='msg')::uuid, 'x')$q$, '%permission denied%');
+select pg_temp.expect_fail($q$select public.fanly_delete_message('00000000-0000-0000-0000-00000000000a', (select v from t where k='msg')::uuid, true)$q$, '%permission denied%');
+select pg_temp.expect_fail($q$select public.fanly_mark_read('00000000-0000-0000-0000-00000000000a', (select v from t where k='chat')::uuid)$q$, '%permission denied%');
+select pg_temp.expect_fail($q$select public.fanly_typing('00000000-0000-0000-0000-00000000000a', (select v from t where k='chat')::uuid)$q$, '%permission denied%');
 reset role;
 set local role anon;
 select pg_temp.expect_fail($q$select public.fanly_my_chats('00000000-0000-0000-0000-00000000000a')$q$, '%permission denied%');

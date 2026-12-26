@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowUp, Ban, ChevronRight, Flag } from "lucide-react";
+import { ArrowUp, Ban, Check, ChevronRight, Flag, Pencil, Search, X } from "lucide-react";
 import { toast } from "sonner";
+import { MessageActions } from "@/components/chat/MessageActions";
+import { MessageList } from "@/components/chat/MessageList";
 import { FanBadge } from "@/components/FanBadge";
 import { Screen, iconButton, primaryButton } from "@/components/Screen";
 import { SaveNote } from "@/components/SaveNote";
@@ -17,9 +19,20 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { getArtist } from "@/lib/artists";
-import { blockChat, openChat, reportChat, sendMessage, useFanly } from "@/lib/fanly-store";
+import {
+  blockChat,
+  deleteMessage,
+  editMessage,
+  markRead,
+  notifyTyping,
+  openChat,
+  reportChat,
+  sendMessage,
+  useFanly,
+  type Message,
+} from "@/lib/fanly-store";
 import { artistName, fanAlias, useT } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
+import type { MessageAction } from "@/lib/message-rules";
 
 export const Route = createFileRoute("/chat/$chatId")({
   head: () => ({
@@ -38,16 +51,20 @@ export const Route = createFileRoute("/chat/$chatId")({
 
 function ChatScreen() {
   const { chatId } = Route.useParams();
-  const { authReady, account, userId, chats, chatsLoaded } = useFanly();
+  const { authReady, account, userId, favorite, chats, chatsLoaded } = useFanly();
   const { lang, t } = useT();
   const navigate = useNavigate();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [held, setHeld] = useState<Message | null>(null);
+  const [editing, setEditing] = useState<Message | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   const chat = chats.find((c) => c.id === chatId && !c.blocked);
   const artist = getArtist(chat?.artistId);
   const count = chat?.messages.length ?? 0;
+  const typing = chat?.typing ?? false;
+  const newestTheirs = chat?.messages.findLast((m) => m.from === "them")?.id;
 
   // Load the history, and catch up whenever the fan comes back to the tab.
   useEffect(() => {
@@ -66,7 +83,18 @@ function ChatScreen() {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [count]);
+  }, [count, typing]);
+
+  // Their messages count as read while this chat is open and in front.
+  useEffect(() => {
+    if (!newestTheirs) return;
+    const seen = () => {
+      if (document.visibilityState === "visible") markRead(chatId);
+    };
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [chatId, newestTheirs]);
 
   if (!authReady || (userId && !chatsLoaded)) return <Screen>{null}</Screen>;
 
@@ -90,13 +118,35 @@ function ChatScreen() {
     if (!text || sending) return;
     setSending(true);
     setDraft("");
-    sendMessage(chatId, text)
+    const target = editing;
+    setEditing(null);
+    (target ? editMessage(target.id, text) : sendMessage(chatId, text))
       .catch(() => {
         // Give the words back so nothing typed is lost.
         setDraft((current) => current || text);
-        toast(t.sendError);
+        setEditing((current) => current ?? target);
+        toast(target ? t.actionError : t.sendError);
       })
       .finally(() => setSending(false));
+  }
+
+  function act(action: MessageAction, message: Message) {
+    setHeld(null);
+    if (action === "edit") {
+      setEditing(message);
+      setDraft(message.text);
+      return;
+    }
+    if (editing?.id === message.id) stopEditing();
+    deleteMessage(chatId, message.id, action === "deleteForAll").then(
+      () => toast(t.deleteDone),
+      () => toast(t.actionError),
+    );
+  }
+
+  function stopEditing() {
+    setEditing(null);
+    setDraft("");
   }
 
   return (
@@ -107,7 +157,18 @@ function ChatScreen() {
         </Link>
         <div className="flex min-w-0 flex-1 flex-col items-start gap-1 ps-1.5">
           <p className="max-w-full truncate text-[0.9375rem] font-bold leading-tight">{alias}</p>
-          <FanBadge artist={artist} />
+          {typing ? (
+            <p className="flex h-6 items-center gap-1.5 text-xs font-medium text-primary">
+              {t.typing}
+              <span aria-hidden="true" className="flex gap-0.5 pt-1">
+                <span className="animate-dot size-1 rounded-full bg-primary" />
+                <span className="animate-dot size-1 rounded-full bg-primary [animation-delay:0.2s]" />
+                <span className="animate-dot size-1 rounded-full bg-primary [animation-delay:0.4s]" />
+              </span>
+            </p>
+          ) : (
+            <FanBadge artist={artist} />
+          )}
         </div>
 
         <AlertDialog>
@@ -183,36 +244,52 @@ function ChatScreen() {
         <SaveNote className="mx-3 mt-3" title={t.saveFriend} text={t.guestNote} />
       ) : null}
 
-      <main className="flex-1 overflow-y-auto overscroll-contain px-4 py-5">
-        <div className="mb-6 flex justify-center">
-          <span className="rounded-full bg-tint px-4 py-1.5 text-[0.8125rem] text-secondary-foreground">
-            {t.bothLove(name)}
-          </span>
-        </div>
+      {/* What you share, and the way to another fan, always in reach. */}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 pt-3">
+        <p className="truncate rounded-full bg-tint px-4 py-2 text-[0.8125rem] text-secondary-foreground">
+          {t.bothLove(name)}
+        </p>
+        <Link
+          to={favorite ? "/waiting" : "/pick"}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-primary/20 bg-card ps-3 pe-3.5 text-xs font-bold text-primary shadow-soft transition active:scale-[0.97] active:bg-secondary"
+        >
+          <Search aria-hidden="true" className="size-4" strokeWidth={2} />
+          {t.findFan}
+        </Link>
+      </div>
 
-        <ol className="flex flex-col gap-2">
-          {chat.messages.map((m) => (
-            <li key={m.id} className={cn("flex", m.from === "me" ? "rtl:justify-start ltr:justify-end" : "rtl:justify-end ltr:justify-start")}>
-              <p
-                className={cn(
-                  "max-w-[78%] whitespace-pre-wrap break-words rounded-[1.375rem] px-4 py-2.5 font-chat text-sm leading-[1.75]",
-                  m.from === "me"
-                    ? "rounded-br-md bg-primary text-primary-foreground"
-                    : "rounded-bl-md bg-secondary text-secondary-foreground",
-                )}
-              >
-                {m.text}
-              </p>
-            </li>
-          ))}
-        </ol>
+      <main className="flex-1 overflow-y-auto overscroll-contain px-4 py-5">
+        <MessageList messages={chat.messages} peerReadAt={chat.peerReadAt} typing={typing} onHold={setHeld} />
         <div ref={endRef} />
       </main>
+
+      <MessageActions message={held} onPick={act} onClose={() => setHeld(null)} />
+
+      {editing ? (
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-t border-border/60 bg-tint/60 px-4 py-2">
+          <Pencil aria-hidden="true" className="size-4 text-primary" strokeWidth={1.75} />
+          <p className="min-w-0 text-xs leading-relaxed">
+            <span className="block font-bold text-primary">{t.editing}</span>
+            <span className="block truncate text-muted-foreground">{editing.text}</span>
+          </p>
+          <button
+            type="button"
+            aria-label={t.cancelEdit}
+            onClick={stopEditing}
+            className="inline-flex size-8 items-center justify-center rounded-full bg-card text-muted-foreground transition active:bg-secondary"
+          >
+            <X className="size-4" strokeWidth={1.75} />
+          </button>
+        </div>
+      ) : null}
 
       <form onSubmit={submit} className="flex items-center gap-2 border-t border-border/60 bg-background px-3 pt-3 pb-safe">
         <input
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (!editing && e.target.value.trim()) notifyTyping(chatId);
+          }}
           aria-label={t.yourMessage}
           placeholder={t.writeMessage}
           autoComplete="off"
@@ -221,11 +298,15 @@ function ChatScreen() {
         />
         <button
           type="submit"
-          aria-label={t.send}
+          aria-label={editing ? t.saveEdit : t.send}
           disabled={!draft.trim() || sending}
           className="inline-flex size-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground transition active:scale-95 disabled:opacity-40"
         >
-          <ArrowUp className="size-5" strokeWidth={1.75} />
+          {editing ? (
+            <Check className="size-5" strokeWidth={2} />
+          ) : (
+            <ArrowUp className="size-5" strokeWidth={1.75} />
+          )}
         </button>
       </form>
     </Screen>

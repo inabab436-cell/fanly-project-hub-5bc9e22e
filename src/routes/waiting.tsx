@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { Clock, Plus } from "lucide-react";
+import { Clock, Plus, UserRound, X } from "lucide-react";
 import { Monogram } from "@/components/Monogram";
-import { Screen, quietButton } from "@/components/Screen";
+import { Screen, Wordmark, iconButton, quietButton } from "@/components/Screen";
 import type { Artist } from "@/lib/artists";
 import { getArtist } from "@/lib/artists";
 import { cancelMatch, findMatch, useFanly } from "@/lib/fanly-store";
 import { artistName, useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/waiting")({
   head: () => ({
@@ -21,17 +22,6 @@ export const Route = createFileRoute("/waiting")({
   }),
   component: Waiting,
 });
-
-/** The fans circling the artists: each ring has its own speed, size and colour. */
-const ORBITS = [
-  { inset: "inset-2", time: "[--orbit-time:16s]", dot: "size-3.5 bg-sky" },
-  { inset: "inset-2", time: "[--orbit-time:16s] [animation-delay:-8s]", dot: "size-2.5 bg-gold" },
-  { inset: "inset-10", time: "[--orbit-time:11s] [animation-direction:reverse]", dot: "size-3 bg-rose" },
-  { inset: "inset-10", time: "[--orbit-time:11s] [animation-direction:reverse] [animation-delay:-4s]", dot: "size-2 bg-mint" },
-] as const;
-
-/** Waves spreading out from the middle, one after the other. */
-const WAVES = ["", "[animation-delay:1.05s]", "[animation-delay:2.1s]"] as const;
 
 /** How often we ask whether another fan has arrived. */
 const ASK_EVERY_MS = 2500;
@@ -104,93 +94,121 @@ function Waiting() {
   const mm = String(Math.floor(elapsed / 60)).padStart(2, "0");
   const ss = String(elapsed % 60).padStart(2, "0");
 
+  const [lead, ...others] = artists;
+
   return (
-    <Screen className="px-6 pt-safe pb-safe">
-      <main className="flex flex-1 flex-col items-center justify-center text-center">
-        {/* The chosen artists in the middle, waves going out, fans circling them. */}
-        <div aria-hidden="true" className="relative flex size-72 items-center justify-center">
-          <span className="absolute inset-6 rounded-full bg-radial from-halo/35 to-transparent to-70%" />
-          {WAVES.map((delay) => (
+    <Screen className="relative overflow-hidden px-6 pt-safe pb-safe">
+      {/* Soft colour drifting behind the whole screen. */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[34rem]">
+        <span className="animate-drift absolute -start-20 top-6 size-64 rounded-full bg-sky/25 blur-3xl" />
+        <span className="animate-drift absolute -end-24 top-44 size-72 rounded-full bg-rose/15 blur-3xl [animation-delay:-7s]" />
+        <span className="animate-drift absolute start-8 top-80 size-56 rounded-full bg-primary/15 blur-3xl [animation-delay:-3s]" />
+      </div>
+
+      <header className="relative flex items-center justify-between">
+        <Wordmark />
+        <Link to="/chats" aria-label={t.stopSearch} className={iconButton}>
+          <X className="size-5" strokeWidth={1.75} />
+        </Link>
+      </header>
+
+      <main className="relative flex flex-1 flex-col items-center justify-center py-4 text-center">
+        {/* The chosen artists as a fan of cards, a beam sweeping around them, and the seat
+            of the fan we are looking for. */}
+        <div aria-hidden="true" className="relative flex h-72 w-full items-center justify-center">
+          <span className="absolute size-72 rounded-full border border-primary/10" />
+          <span className="absolute size-52 rounded-full border border-dashed border-primary/15" />
+          <span className="radar-sweep animate-orbit absolute size-72 rounded-full [--orbit-time:5s]" />
+          <span className="animate-ripple absolute size-72 rounded-full border border-primary/25" />
+
+          {others.map((artist, index) => (
             <span
-              key={delay}
-              className={`animate-ripple absolute inset-0 rounded-full border border-primary/30 bg-primary/5 ${delay}`}
-            />
-          ))}
-          <span className="absolute inset-2 rounded-full border border-dashed border-primary/15" />
-          <span className="absolute inset-10 rounded-full border border-primary/10" />
-          {ORBITS.map((orbit) => (
-            <span key={orbit.time} className={`animate-orbit absolute ${orbit.inset} ${orbit.time}`}>
-              <span
-                className={`absolute start-1/2 top-0 -translate-y-1/2 rounded-full ring-4 ring-background ${orbit.dot}`}
-              />
+              key={artist.id}
+              className={cn(
+                "absolute h-40 w-28 overflow-hidden rounded-[1.5rem] opacity-90 shadow-soft ring-4 ring-card",
+                index === 0 ? "translate-x-[4.75rem] rotate-[10deg]" : "-translate-x-[4.75rem] -rotate-[10deg]",
+              )}
+            >
+              <Monogram artist={artist} className="flex size-full rounded-none text-4xl" />
             </span>
           ))}
-          <span className="animate-float relative flex items-center rounded-full bg-card p-1.5 shadow-soft">
-            {artists.map((artist, index) => (
-              <Monogram
-                key={artist.id}
-                artist={artist}
-                priority={index === 0}
-                className={
-                  artists.length === 1
-                    ? "size-24 text-4xl"
-                    : "size-[4.25rem] text-2xl ring-[3px] ring-card not-first:-ms-5"
-                }
-              />
-            ))}
-          </span>
-        </div>
 
-        <h1 className="mt-8 flex items-center gap-2 font-display text-xl font-bold">
-          {failed ? t.matchError : t.searching}
-          {failed ? null : (
-            <span aria-hidden="true" className="flex gap-1 pt-1">
+          {lead ? (
+            <span className="animate-float relative h-52 w-40 overflow-hidden rounded-[2rem] shadow-soft ring-4 ring-card">
+              <Monogram artist={lead} priority className="flex size-full rounded-none text-6xl" />
+              <span className="animate-scan absolute inset-x-0 top-0 h-20 bg-linear-to-b from-transparent via-card/50 to-transparent" />
+              <span className="absolute inset-x-0 bottom-0 bg-linear-to-t from-foreground/75 to-transparent px-3.5 pb-3 pt-10 text-start text-sm font-bold text-primary-foreground">
+                {artistName(lead, lang)}
+              </span>
+            </span>
+          ) : null}
+
+          <span className="absolute bottom-0 z-10 flex h-11 items-center gap-2.5 rounded-full border bg-card/90 ps-1.5 pe-4 shadow-soft backdrop-blur-md">
+            <span className="relative flex size-8 items-center justify-center rounded-full bg-tint text-primary">
+              <span className="animate-ripple absolute -inset-1.5 rounded-full border border-primary/40" />
+              <UserRound className="size-4" strokeWidth={2} />
+            </span>
+            <span className="flex gap-1">
               <span className="animate-dot size-1.5 rounded-full bg-primary" />
               <span className="animate-dot size-1.5 rounded-full bg-primary [animation-delay:0.2s]" />
               <span className="animate-dot size-1.5 rounded-full bg-primary [animation-delay:0.4s]" />
             </span>
-          )}
+          </span>
+        </div>
+
+        <h1 className="mt-7 font-display text-[1.375rem] font-extrabold leading-snug">
+          {failed ? t.matchError : t.searching}
         </h1>
+        {failed ? null : (
+          <p className="mt-1.5 max-w-[17rem] text-sm leading-relaxed text-muted-foreground">
+            {t.searchingHint}
+          </p>
+        )}
 
-        {artists.length > 0 ? (
-          <>
-            <p className="mt-3 text-xs text-muted-foreground">{t.searchingAmong}</p>
-            <ul className="mt-2 flex flex-wrap justify-center gap-1.5">
-              {artists.map((artist) => (
-                <li
-                  key={artist.id}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full border bg-card ps-1 pe-3 text-xs font-medium"
-                >
-                  <Monogram artist={artist} className="size-6 text-[0.625rem]" />
-                  {artistName(artist, lang)}
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : null}
-
-        <p
-          dir="ltr"
-          role="timer"
-          aria-label={t.waitingTime}
-          className="mt-6 inline-flex h-8 items-center gap-1.5 rounded-full bg-tint px-3.5 text-sm font-medium tabular-nums text-secondary-foreground"
-        >
-          <Clock aria-hidden="true" className="size-4" strokeWidth={1.75} />
-          {mm}:{ss}
-        </p>
+        <div className="mt-6 w-full rounded-3xl border bg-card/75 p-4 text-start shadow-soft backdrop-blur-md">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs text-muted-foreground">{t.waitingTime}</p>
+              <p
+                dir="ltr"
+                role="timer"
+                aria-label={t.waitingTime}
+                className="mt-1 font-display text-2xl font-extrabold tabular-nums leading-none rtl:text-end ltr:text-start"
+              >
+                {mm}:{ss}
+              </p>
+            </div>
+            <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-tint text-primary">
+              <Clock aria-hidden="true" className="size-5" strokeWidth={1.75} />
+            </span>
+          </div>
+          {artists.length > 0 ? (
+            <div className="mt-3.5 border-t pt-3.5">
+              <p className="text-xs text-muted-foreground">{t.searchingAmong}</p>
+              <ul className="mt-2 flex flex-wrap gap-1.5">
+                {artists.map((artist) => (
+                  <li
+                    key={artist.id}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full bg-secondary ps-1 pe-3 text-xs font-medium text-secondary-foreground"
+                  >
+                    <Monogram artist={artist} className="size-6 text-[0.625rem]" />
+                    {artistName(artist, lang)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
       </main>
 
-      <div className="flex flex-col items-center gap-1 pb-4">
-        {extras.length === 0 ? (
+      {extras.length === 0 ? (
+        <div className="relative pb-4">
           <Link to="/pick" className={`${quietButton} w-full gap-2`}>
             <Plus aria-hidden="true" className="size-4" strokeWidth={1.75} />
             {t.addMore}
           </Link>
-        ) : null}
-        <Link to="/chats" className="py-2.5 text-sm font-medium text-muted-foreground">
-          {t.cancel}
-        </Link>
-      </div>
+        </div>
+      ) : null}
     </Screen>
   );
 }
