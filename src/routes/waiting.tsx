@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Clock, Plus, UserRound, X } from "lucide-react";
+import { FOUND_SHOW_MS, MatchFound } from "@/components/MatchFound";
 import { Monogram } from "@/components/Monogram";
 import { Screen, Wordmark, iconButton, quietButton } from "@/components/Screen";
 import type { Artist } from "@/lib/artists";
@@ -27,11 +28,12 @@ export const Route = createFileRoute("/waiting")({
 const ASK_EVERY_MS = 2500;
 
 function Waiting() {
-  const { ready, favorite, extras } = useFanly();
+  const { ready, favorite, extras, chats } = useFanly();
   const { lang, t } = useT();
   const navigate = useNavigate();
   const [elapsed, setElapsed] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [foundChatId, setFoundChatId] = useState<string | null>(null);
   const done = useRef(false);
   const mounted = useRef(false);
 
@@ -65,7 +67,7 @@ function Waiting() {
         // counts: the chat exists and the other fan is already in it.
         if (chatId && mounted.current && !done.current) {
           done.current = true;
-          void navigate({ to: "/chat/$chatId", params: { chatId }, replace: true });
+          setFoundChatId(chatId);
           return;
         }
         if (!active) return;
@@ -87,6 +89,15 @@ function Waiting() {
     };
   }, [ready, favorite, extras, navigate]);
 
+  // A fan arrived: show the good news for a moment, then open the chat.
+  useEffect(() => {
+    if (!foundChatId) return;
+    const timer = setTimeout(() => {
+      void navigate({ to: "/chat/$chatId", params: { chatId: foundChatId }, replace: true });
+    }, FOUND_SHOW_MS);
+    return () => clearTimeout(timer);
+  }, [foundChatId, navigate]);
+
   const artists = [favorite, ...extras].flatMap((id): Artist[] => {
     const found = getArtist(id);
     return found ? [found] : [];
@@ -95,6 +106,11 @@ function Waiting() {
   const ss = String(elapsed % 60).padStart(2, "0");
 
   const [lead, ...others] = artists;
+
+  if (foundChatId) {
+    const shared = chats.find((chat) => chat.id === foundChatId)?.artistId;
+    return <MatchFound artist={(shared ? getArtist(shared) : undefined) ?? lead} />;
+  }
 
   return (
     <Screen className="relative overflow-hidden px-6 pt-safe pb-safe">

@@ -23,6 +23,8 @@ const ar = {
   findFan: "ابحث عن معجب",
 
   searching: "نبحث عن معجب",
+  foundFan: "وجدنا معجب!",
+  openingChat: "نفتح الدردشة الآن…",
   waitingTime: "وقت الانتظار",
   searchingAmong: "بين معجبي",
   addMore: "يوجد فنانين آخرين تحبهم؟ ضيفهم",
@@ -178,6 +180,8 @@ const en: Strings = {
   findFan: "Find a fan",
 
   searching: "Looking for a fan",
+  foundFan: "We found a fan!",
+  openingChat: "Opening the chat…",
   waitingTime: "Waiting time",
   searchingAmong: "Among fans of",
   addMore: "Love other artists too? Add them",

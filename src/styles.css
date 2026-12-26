@@ -310,3 +310,87 @@
 html.lang-pending body {
   visibility: hidden;
 }
+
+/* The "we found a fan" moment: two circles meet, a heart pops, the words rise. */
+@keyframes meet {
+  from {
+    transform: translateX(var(--meet-from)) scale(0.8);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@utility animate-meet-start {
+  --meet-from: 3.5rem;
+  animation: meet 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  &:where(:dir(ltr)) {
+    --meet-from: -3.5rem;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@utility animate-meet-end {
+  --meet-from: -3.5rem;
+  animation: meet 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  &:where(:dir(ltr)) {
+    --meet-from: 3.5rem;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes pop {
+  0% {
+    transform: scale(0);
+  }
+  70% {
+    transform: scale(1.2);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@utility animate-pop {
+  animation: pop 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2) 0.4s both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(10px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@utility animate-rise {
+  animation: rise 0.4s ease-out both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@utility animate-fill {
+  animation: fill 1.8s linear both;
+}
