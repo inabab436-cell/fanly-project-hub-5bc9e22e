@@ -1,12 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { LogIn, LogOut } from "lucide-react";
+import { useEffect, useState } from "react";
+import { FlaskConical, LogIn, LogOut } from "lucide-react";
 import { toast } from "sonner";
 import { FanBadge } from "@/components/FanBadge";
 import { LangToggle, Screen, Wordmark, iconButton, primaryButton } from "@/components/Screen";
 import { SaveNote } from "@/components/SaveNote";
 import { getArtist } from "@/lib/artists";
-import { signOut, useFanly } from "@/lib/fanly-store";
+import { DEMO_CHAT_ID, signOut, startDemo, useFanly } from "@/lib/fanly-store";
 import { fanAlias, useT } from "@/lib/i18n";
+import { isPreviewHost } from "@/lib/preview-host";
 
 export const Route = createFileRoute("/chats")({
   head: () => ({
@@ -28,6 +30,9 @@ function Chats() {
   const { ready, authReady, account, favorite, chats, chatsLoaded } = useFanly();
   const { t } = useT();
   const visible = chats.filter((c) => !c.blocked);
+  // The trial chat is offered only in the owner's preview, never on the published site.
+  const [preview, setPreview] = useState(false);
+  useEffect(() => setPreview(isPreviewHost(window.location.hostname)), []);
   const settled = ready && authReady && (account === "none" || chatsLoaded);
   const timeFormat = new Intl.DateTimeFormat(t.timeLocale, { hour: "numeric", minute: "2-digit" });
 
@@ -57,7 +62,20 @@ function Chats() {
       </header>
 
       <main className="flex-1 px-6 pb-36 pt-8">
-        <h1 className="font-display text-[1.375rem] font-bold leading-snug">{t.chats}</h1>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+          <h1 className="truncate font-display text-[1.375rem] font-bold leading-snug">{t.chats}</h1>
+          {preview ? (
+            <Link
+              to="/chat/$chatId"
+              params={{ chatId: DEMO_CHAT_ID }}
+              onClick={() => startDemo(t.demoScript)}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-dashed border-primary/40 bg-card ps-3 pe-3.5 text-xs font-bold text-primary transition active:scale-[0.97] active:bg-secondary"
+            >
+              <FlaskConical aria-hidden="true" className="size-4" strokeWidth={1.75} />
+              {t.demoChat}
+            </Link>
+          ) : null}
+        </div>
 
         {visible.length > 0 && account === "guest" ? (
           <SaveNote className="mt-5" text={t.guestNoteList} />

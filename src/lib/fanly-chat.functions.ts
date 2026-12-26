@@ -69,3 +69,8 @@ export const pingFn = createServerFn({ method: "POST" })
     await chat.touchPresence(context.userId);
     return { ok: true };
   });
+
+export const peerSeenFn = createServerFn({ method: "POST" })
+  .middleware([fanlyAuth])
+  .inputValidator((d) => chatIdInput.parse(d))
+  .handler(async ({ data, context }) => chat.peerSeen(context.userId, data.chatId));

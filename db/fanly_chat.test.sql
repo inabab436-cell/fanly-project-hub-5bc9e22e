@@ -58,6 +58,13 @@ select pg_temp.expect_fail($q$select public.fanly_mark_read('00000000-0000-0000-
 select public.fanly_typing(:a, (select v from t where k='chat')::uuid);
 select pg_temp.expect_fail($q$select public.fanly_typing('00000000-0000-0000-0000-00000000000c', (select v from t where k='chat')::uuid)$q$, 'forbidden');
 
+-- Online / last seen: known only once the other fan has been in the app, and only to a member.
+select pg_temp.check(public.fanly_peer_seen(:a, (select v from t where k='chat')::uuid) is null, 'last seen unknown before the other fan checks in');
+select public.fanly_touch_presence(:b);
+select pg_temp.check(public.fanly_peer_seen(:a, (select v from t where k='chat')::uuid) is not null, 'the other fan is seen after checking in');
+select pg_temp.check(public.fanly_peer_seen(:b, (select v from t where k='chat')::uuid) is null, 'each fan sees the other, not themselves');
+select pg_temp.expect_fail($q$select public.fanly_peer_seen('00000000-0000-0000-0000-00000000000c', (select v from t where k='chat')::uuid)$q$, 'forbidden');
+
 -- Edit: only the sender, and the other fan sees it marked as edited.
 insert into t select 'msg', (select id::text from public.fanly_chat_messages(:a, (select v from t where k='chat')::uuid));
 select pg_temp.check((public.fanly_edit_message(:a, (select v from t where k='msg')::uuid, '  hello  '))->>'body' = 'hello', 'the sender edits their own message');
@@ -103,6 +110,7 @@ select pg_temp.check((select blocked and reported from public.fanly_my_chats(:b)
 select pg_temp.expect_fail($q$select public.fanly_send_message('00000000-0000-0000-0000-00000000000b', (select v from t where k='chat')::uuid, 'x')$q$, 'blocked');
 select pg_temp.expect_fail($q$select public.fanly_send_message('00000000-0000-0000-0000-00000000000a', (select v from t where k='chat')::uuid, 'x')$q$, 'blocked');
 select pg_temp.check((select not blocked from public.fanly_my_chats(:a)), 'blocked fan is not told');
+select pg_temp.check(public.fanly_peer_seen(:a, (select v from t where k='chat')::uuid) is null, 'a blocked pair no longer sees when the other was here');
 select pg_temp.check(public.fanly_find_match(:a, array['nancy']) is null, 'blocked fan waits');
 select pg_temp.check(public.fanly_find_match(:b, array['nancy']) is null, 'blocked pair is never matched again');
 reset role;
@@ -121,6 +129,9 @@ select pg_temp.expect_fail($q$select public.fanly_edit_message('00000000-0000-00
 select pg_temp.expect_fail($q$select public.fanly_delete_message('00000000-0000-0000-0000-00000000000a', (select v from t where k='msg')::uuid, true)$q$, '%permission denied%');
 select pg_temp.expect_fail($q$select public.fanly_mark_read('00000000-0000-0000-0000-00000000000a', (select v from t where k='chat')::uuid)$q$, '%permission denied%');
 select pg_temp.expect_fail($q$select public.fanly_typing('00000000-0000-0000-0000-00000000000a', (select v from t where k='chat')::uuid)$q$, '%permission denied%');
+select pg_temp.expect_fail($q$select public.fanly_peer_seen('00000000-0000-0000-0000-00000000000a', (select v from t where k='chat')::uuid)$q$, '%permission denied%');
+select pg_temp.expect_fail($q$select public.fanly_touch_presence('00000000-0000-0000-0000-00000000000a')$q$, '%permission denied%');
+select pg_temp.expect_fail($q$select * from public.fan_presence$q$, '%permission denied%');
 reset role;
 set local role anon;
 select pg_temp.expect_fail($q$select public.fanly_my_chats('00000000-0000-0000-0000-00000000000a')$q$, '%permission denied%');
