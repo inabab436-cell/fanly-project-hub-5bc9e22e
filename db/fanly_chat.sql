@@ -538,51 +538,6 @@ begin
 end;
 $$;
 
--- ---------------------------------------------------------------- online / last seen
-
--- The app tells the server "I am still here" about once a minute. (The owner's
--- panel file creates the same table and function; having them here too means
--- this file alone is enough for "online now / last seen" in a chat.)
-create table if not exists public.fan_presence (
-  user_id uuid primary key references auth.users (id) on delete cascade,
-  seen_at timestamptz not null default now()
-);
-alter table public.fan_presence enable row level security;
-revoke all on public.fan_presence from public, anon, authenticated;
-
-create or replace function public.fanly_touch_presence(p_uid uuid)
-returns void
-language sql
-security definer
-set search_path = ''
-as $$
-  insert into public.fan_presence as p (user_id) values (p_uid)
-  on conflict (user_id) do update set seen_at = now();
-$$;
-
--- When the other fan of this chat was last in the app. Only a member may ask,
--- and a blocked pair learns nothing about each other.
-create or replace function public.fanly_peer_seen(p_uid uuid, p_chat_id uuid)
-returns timestamptz
-language plpgsql
-stable
-security definer
-set search_path = ''
-as $$
-declare
-  v_peer uuid := public.fanly_peer(p_uid, p_chat_id);
-begin
-  if exists (
-    select 1 from public.blocks b
-    where (b.blocker_id = p_uid and b.blocked_id = v_peer)
-       or (b.blocker_id = v_peer and b.blocked_id = p_uid)
-  ) then
-    return null;
-  end if;
-  return (select p.seen_at from public.fan_presence p where p.user_id = v_peer);
-end;
-$$;
-
 -- ---------------------------------------------------------------- block / report
 
 create or replace function public.fanly_block_peer(p_uid uuid, p_chat_id uuid)
@@ -625,8 +580,7 @@ revoke all on function
   public.fanly_message_view(public.messages),
   public.fanly_edit_message(uuid, uuid, text),
   public.fanly_delete_message(uuid, uuid, boolean),
-  public.fanly_mark_read(uuid, uuid), public.fanly_typing(uuid, uuid),
-  public.fanly_touch_presence(uuid), public.fanly_peer_seen(uuid, uuid)
+  public.fanly_mark_read(uuid, uuid), public.fanly_typing(uuid, uuid)
   from public, anon, authenticated;
 grant usage on schema public to service_role;
 grant execute on function
@@ -636,8 +590,7 @@ grant execute on function
   public.fanly_block_peer(uuid, uuid), public.fanly_report_peer(uuid, uuid),
   public.fanly_edit_message(uuid, uuid, text),
   public.fanly_delete_message(uuid, uuid, boolean),
-  public.fanly_mark_read(uuid, uuid), public.fanly_typing(uuid, uuid),
-  public.fanly_touch_presence(uuid), public.fanly_peer_seen(uuid, uuid)
+  public.fanly_mark_read(uuid, uuid), public.fanly_typing(uuid, uuid)
   to service_role;
 
 -- ---------------------------------------------------------------- realtime

@@ -4,7 +4,6 @@ import { ArrowUp, Ban, Check, ChevronRight, Flag, Pencil, Search, X } from "luci
 import { toast } from "sonner";
 import { MessageActions } from "@/components/chat/MessageActions";
 import { MessageList } from "@/components/chat/MessageList";
-import { PeerStatus } from "@/components/chat/PeerStatus";
 import { FanBadge } from "@/components/FanBadge";
 import { Screen, iconButton, primaryButton } from "@/components/Screen";
 import { SaveNote } from "@/components/SaveNote";
@@ -21,7 +20,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { getArtist } from "@/lib/artists";
 import {
-  DEMO_CHAT_ID,
   blockChat,
   deleteMessage,
   editMessage,
@@ -30,15 +28,11 @@ import {
   openChat,
   reportChat,
   sendMessage,
-  startDemo,
   useFanly,
-  watchPeer,
   type Message,
 } from "@/lib/fanly-store";
 import { artistName, fanAlias, useT } from "@/lib/i18n";
 import type { MessageAction } from "@/lib/message-rules";
-import { presenceOf } from "@/lib/presence-rules";
-import { isPreviewHost } from "@/lib/preview-host";
 
 export const Route = createFileRoute("/chat/$chatId")({
   head: () => ({
@@ -64,7 +58,6 @@ function ChatScreen() {
   const [sending, setSending] = useState(false);
   const [held, setHeld] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
-  const [now, setNow] = useState<number | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   const chat = chats.find((c) => c.id === chatId && !c.blocked);
@@ -72,24 +65,6 @@ function ChatScreen() {
   const count = chat?.messages.length ?? 0;
   const typing = chat?.typing ?? false;
   const newestTheirs = chat?.messages.findLast((m) => m.from === "them")?.id;
-
-  // The owner's trial chat: only in the preview, and only on this device.
-  useEffect(() => {
-    if (chatId === DEMO_CHAT_ID && isPreviewHost(window.location.hostname)) startDemo(t.demoScript);
-  }, [chatId, t]);
-
-  // Online or last seen: ask now and then, and let the clock move "online" to "last seen".
-  useEffect(() => {
-    if (!userId) return;
-    return watchPeer(chatId);
-  }, [chatId, userId]);
-
-  useEffect(() => {
-    const tick = () => setNow(Date.now());
-    tick();
-    const timer = setInterval(tick, 15_000);
-    return () => clearInterval(timer);
-  }, []);
 
   // Load the history, and catch up whenever the fan comes back to the tab.
   useEffect(() => {
@@ -135,7 +110,6 @@ function ChatScreen() {
   }
 
   const alias = fanAlias(chat.alias, t);
-  const presence = now === null ? null : presenceOf(chat.peerSeenAt, now);
   const name = artistName(artist, lang);
 
   function submit(e: FormEvent) {
@@ -192,8 +166,6 @@ function ChatScreen() {
                 <span className="animate-dot size-1 rounded-full bg-primary [animation-delay:0.4s]" />
               </span>
             </p>
-          ) : presence ? (
-            <PeerStatus presence={presence} />
           ) : (
             <FanBadge artist={artist} />
           )}

@@ -74,13 +74,3 @@ export async function reportPeer(userId: string, chatId: string): Promise<void> 
 export async function touchPresence(userId: string): Promise<void> {
   await getSupabaseAdmin().rpc("fanly_touch_presence", { p_uid: userId });
 }
-
-/** When the other fan in this chat was last in the app; null if unknown or not recorded. */
-export async function peerSeen(userId: string, chatId: string): Promise<string | null> {
-  const { data, error } = await getSupabaseAdmin().rpc("fanly_peer_seen", {
-    p_uid: userId,
-    p_chat_id: chatId,
-  });
-  const seen: unknown = data;
-  return !error && typeof seen === "string" ? seen : null;
-}

@@ -15,7 +15,6 @@ import {
   findMatchFn,
   markReadFn,
   myChatsFn,
-  peerSeenFn,
   pingFn,
   reportPeerFn,
   sendMessageFn,
@@ -28,22 +27,43 @@ import {
   type ChatRow,
   type MessageRow,
 } from "./fanly-rows";
-import {
-  DEMO_CHAT_ID,
-  demoChat,
-  demoDelete,
-  demoEdit,
-  demoSend,
-  isDemoMessage,
-  type DemoScript,
-} from "./fanly-demo";
-import type { Account, Chat, Message } from "./fanly-types";
-import { getSupabase, keepSession } from "./supabase-browser";
+import { forgetSession, getSupabase, keepSession } from "./supabase-browser";
 
-export { DEMO_CHAT_ID, type DemoScript } from "./fanly-demo";
-export { saveWithGoogle, signInWithGoogle, signOut } from "./fanly-account";
+export type Message = {
+  id: string;
+  from: "me" | "them";
+  text: string;
+  at: number;
+  /** The sender changed the words after sending. */
+  edited: boolean;
+  /** The sender removed it for both fans: no words left. */
+  deleted: boolean;
+};
 
-export type { Account, Chat, Message } from "./fanly-types";
+export type Chat = {
+  id: string;
+  artistId: string;
+  /** The other fan's number, e.g. "482". */
+  alias: string;
+  createdAt: number;
+  blocked: boolean;
+  reported: boolean;
+  /** Latest message, for the inbox. */
+  last: { text: string; mine: boolean; at: number; deleted: boolean } | null;
+  /** When the other fan last had this chat open: my messages up to then are read. */
+  peerReadAt: number | null;
+  /** The other fan is writing right now. */
+  typing: boolean;
+  /** Full history once the chat has been opened. */
+  messages: Message[];
+  loaded: boolean;
+};
+
+/**
+ * none: not signed in. guest: chatting without an account (gone when they leave).
+ * saved: signed in with Google, so the chats stay.
+ */
+export type Account = "none" | "guest" | "saved";
 
 type State = Selection & {
   /** The artist choice has been read from the device. */
@@ -142,7 +162,7 @@ function applySession(session: Session | null) {
     userId,
     account,
     email: session?.user.email ?? null,
-    ...(changed ? { chats: state.chats.filter(isDemo), chatsLoaded: false } : {}),
+    ...(changed ? { chats: [], chatsLoaded: false } : {}),
   });
   if (!changed) return;
   stopPings();
@@ -223,7 +243,7 @@ export async function loadChats(): Promise<void> {
   const previous = new Map(state.chats.map((c) => [c.id, c]));
   set({
     chatsLoaded: true,
-    chats: [...state.chats.filter(isDemo), ...rows.map((row): Chat => {
+    chats: rows.map((row) => {
       const old = previous.get(row.chat_id);
       return {
         id: row.chat_id,
@@ -242,12 +262,11 @@ export async function loadChats(): Promise<void> {
               }
             : null,
         peerReadAt: Math.max(old?.peerReadAt ?? 0, row.peer_read_at ? Date.parse(row.peer_read_at) : 0) || null,
-        peerSeenAt: old?.peerSeenAt ?? null,
         typing: old?.typing ?? false,
         messages: old?.messages ?? [],
         loaded: old?.loaded ?? false,
       };
-    })],
+    }),
   });
 }
 
@@ -272,9 +291,8 @@ function addMessage(row: MessageRow) {
       last: isLatest
         ? { text: message.text, mine: message.from === "me", at: message.at, deleted: message.deleted }
         : c.last,
-      // Their message arrived, so they stopped writing, and they are here.
+      // Their message arrived, so they stopped writing.
       typing: message.from === "them" ? false : c.typing,
-      peerSeenAt: message.from === "them" ? Math.max(c.peerSeenAt ?? 0, message.at) : c.peerSeenAt,
     };
   });
   // Newest conversation first.
@@ -324,7 +342,7 @@ async function stopInbox() {
 
 /** Loads a chat's history. Safe to call again: it also catches up after a lost connection. */
 export async function openChat(chatId: string): Promise<void> {
-  if (!state.userId || chatId === DEMO_CHAT_ID) return;
+  if (!state.userId) return;
   if (!state.chats.some((c) => c.id === chatId)) await loadChats();
   if (!state.chats.some((c) => c.id === chatId)) return;
   let rows: MessageRow[];
@@ -339,7 +357,6 @@ export async function openChat(chatId: string): Promise<void> {
 export async function sendMessage(chatId: string, text: string): Promise<void> {
   const body = text.trim();
   if (!body) return;
-  if (chatId === DEMO_CHAT_ID) return demoSend(demoWrite, body, demoScript);
   let row: MessageRow;
   try {
     row = await sendMessageFn({ data: { chatId, body } });
@@ -377,7 +394,6 @@ function changeMessage(row: MessageRow) {
 export async function editMessage(messageId: string, text: string): Promise<void> {
   const body = text.trim();
   if (!body) return;
-  if (isDemoMessage(messageId)) return demoEdit(demoWrite, messageId, body);
   let row: MessageRow;
   try {
     row = await editMessageFn({ data: { messageId, body } });
@@ -389,7 +405,6 @@ export async function editMessage(messageId: string, text: string): Promise<void
 
 /** everyone: remove the words for both fans. Otherwise it only leaves this fan's screen. */
 export async function deleteMessage(chatId: string, messageId: string, everyone: boolean): Promise<void> {
-  if (chatId === DEMO_CHAT_ID) return demoDelete(demoWrite, messageId, everyone);
   let row: MessageRow;
   try {
     row = await deleteMessageFn({ data: { messageId, everyone } });
@@ -408,11 +423,7 @@ export async function deleteMessage(chatId: string, messageId: string, everyone:
 
 function peerRead(chatId: string, at: number) {
   if (!Number.isFinite(at)) return;
-  updateChat(chatId, (c) => ({
-    ...c,
-    peerReadAt: Math.max(c.peerReadAt ?? 0, at),
-    peerSeenAt: Math.max(c.peerSeenAt ?? 0, at),
-  }));
+  updateChat(chatId, (c) => ({ ...c, peerReadAt: Math.max(c.peerReadAt ?? 0, at) }));
 }
 
 /** The newest message of theirs we already reported as read, per chat. */
@@ -420,7 +431,6 @@ const readUpTo = new Map<string, number>();
 
 /** Tell the other fan their messages were seen. Call while the chat is open and in front. */
 export function markRead(chatId: string) {
-  if (chatId === DEMO_CHAT_ID) return;
   const chat = state.chats.find((c) => c.id === chatId);
   const newest = chat?.messages.findLast((m) => m.from === "them");
   if (!newest || (readUpTo.get(chatId) ?? 0) >= newest.at) return;
@@ -441,7 +451,7 @@ let typingSent = { chatId: "", at: 0 };
 
 function peerTyping(chatId: string) {
   clearTimeout(typingTimers.get(chatId));
-  updateChat(chatId, (c) => ({ ...c, typing: true, peerSeenAt: Date.now() }));
+  updateChat(chatId, (c) => (c.typing ? c : { ...c, typing: true }));
   typingTimers.set(
     chatId,
     setTimeout(() => {
@@ -453,58 +463,15 @@ function peerTyping(chatId: string) {
 
 /** Call on every keystroke: the other fan is told at most once every few seconds. */
 export function notifyTyping(chatId: string) {
-  if (chatId === DEMO_CHAT_ID) return;
   const now = Date.now();
   if (typingSent.chatId === chatId && now - typingSent.at < TYPING_SEND_EVERY_MS) return;
   typingSent = { chatId, at: now };
   typingFn({ data: { chatId } }).catch(() => undefined);
 }
 
-// ------------------------------------------------------------ online / last seen
-
-/** How often an open chat asks when the other fan was last here. */
-const PEER_SEEN_EVERY_MS = 30_000;
-
-/** Keeps the other fan's "online / last seen" fresh while the chat is open. Returns the stop. */
-export function watchPeer(chatId: string): () => void {
-  if (chatId === DEMO_CHAT_ID) return () => undefined;
-  const ask = () => {
-    if (!state.userId || document.visibilityState !== "visible") return;
-    peerSeenFn({ data: { chatId } })
-      .then((seen) => {
-        const at = seen ? Date.parse(seen) : Number.NaN;
-        if (!Number.isFinite(at)) return;
-        updateChat(chatId, (c) => ({ ...c, peerSeenAt: Math.max(c.peerSeenAt ?? 0, at) }));
-      })
-      .catch(() => undefined);
-  };
-  ask();
-  const timer = setInterval(ask, PEER_SEEN_EVERY_MS);
-  return () => clearInterval(timer);
-}
-
-// ------------------------------------------------------------ trial chat
-
-let demoScript: DemoScript = { opening: [], mine: "", replies: [] };
-
-function isDemo(chat: Chat): boolean {
-  return chat.id === DEMO_CHAT_ID;
-}
-
-function demoWrite(change: (chat: Chat) => Chat) {
-  updateChat(DEMO_CHAT_ID, change);
-}
-
-/** Puts a trial chat in the inbox, on this device only. Its words come from the screen. */
-export function startDemo(script: DemoScript) {
-  demoScript = script;
-  if (state.chats.some(isDemo)) return;
-  set({ chats: [demoChat(state.favorite ?? "nancy", script, demoWrite), ...state.chats] });
-}
-
 export async function reportChat(id: string): Promise<void> {
   try {
-    if (id !== DEMO_CHAT_ID) await reportPeerFn({ data: { chatId: id } });
+    await reportPeerFn({ data: { chatId: id } });
   } catch {
     throw new Error("report_failed");
   }
@@ -513,7 +480,7 @@ export async function reportChat(id: string): Promise<void> {
 
 export async function blockChat(id: string): Promise<void> {
   try {
-    if (id !== DEMO_CHAT_ID) await blockPeerFn({ data: { chatId: id } });
+    await blockPeerFn({ data: { chatId: id } });
   } catch {
     throw new Error("block_failed");
   }
@@ -559,4 +526,35 @@ export async function findMatch(artistIds: string[]): Promise<string | null> {
 export async function cancelMatch(): Promise<void> {
   if (!state.userId) return;
   await cancelMatchFn().catch(() => undefined);
+}
+
+// ------------------------------------------------------------ account
+
+/**
+ * Save the guest by attaching their Google account: the fan stays the same
+ * person, so their chats stay. The browser leaves for Google and returns to /save.
+ */
+export async function saveWithGoogle(): Promise<void> {
+  const sb = await getSupabase();
+  const { error } = await sb.auth.linkIdentity({
+    provider: "google",
+    options: { redirectTo: `${window.location.origin}/save` },
+  });
+  if (error) throw new Error("save_failed");
+}
+
+/** Open a saved account with Google. The browser leaves and returns to /auth. */
+export async function signInWithGoogle(): Promise<void> {
+  const sb = await getSupabase();
+  const { error } = await sb.auth.signInWithOAuth({
+    provider: "google",
+    options: { redirectTo: `${window.location.origin}/auth` },
+  });
+  if (error) throw new Error("sign_in_failed");
+}
+
+export async function signOut(): Promise<void> {
+  const sb = await getSupabase();
+  await sb.auth.signOut({ scope: "local" });
+  forgetSession();
 }
